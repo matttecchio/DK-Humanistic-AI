@@ -4,13 +4,33 @@ scenario_test.py BATCH --level N [--label TEXT | --ids 1,2,3] [--back 60,90,120,
 For each chosen death in BATCH, the recorded game is played back to a few seconds before the death, and from there he
 plays it himself (with the change, if --set is given), several times, each with its own human timing. Prints how many
 of those he gets through the board. Run it with and without --set to compare: the same takeovers and the same timings."""
-import argparse, collections, glob, json, os, subprocess, sys, tempfile
+import argparse, collections, glob, json, os, subprocess, sys, tempfile, time
 
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def say_progress(text):
+    """a line on the website's "What's happening" panel, replacing its own last line (the same head before the colon)"""
+    path = f"{H}/runs/status.json"
+    try:
+        log = json.load(open(path))
+    except (OSError, ValueError):
+        log = []
+    head = text.split(":")[0]
+    if log and log[-1]["text"].startswith(head):
+        log[-1] = {"t": time.time(), "text": text}
+    else:
+        log.append({"t": time.time(), "text": text})
+    json.dump(log[-6:], open(path + ".tmp", "w"))
+    os.replace(path + ".tmp", path)
+
+
 def run_rows(rows, level, sets=(), workers=8, inputs=False, full=False, prefix=None):
     """rows: (game_id, takeover_frame, trial, inputs[, "a w j1 j2 h"]). Returns each row's outcome, in order."""
+    # (2026-12-01) stats.use_starts(batch) records the batch's level and start prefix in the environment; they win over the
+    # level-1 defaults every analysis tool passes (the review-10 drill replayed level-5 deaths at level 1: 100% survival)
+    if os.environ.get("START_PREFIX") and os.environ.get("LEVEL"):
+        level, prefix = int(os.environ["LEVEL"]), os.environ["START_PREFIX"]
     tmp = tempfile.mkdtemp(dir=os.environ.get("CLAUDE_JOB_DIR") and os.environ["CLAUDE_JOB_DIR"] + "/tmp")
     scen = f"{tmp}/scen.txt"
     with open(scen, "w") as f:
@@ -30,7 +50,15 @@ def run_rows(rows, level, sets=(), workers=8, inputs=False, full=False, prefix=N
             env["NO_INPUTS"] = "1"
         if os.environ.get("SHOW_GRID"):   # show the takeovers on the website's live boards (Matt: viewers watch)
             env["GRID"] = os.environ["SHOW_GRID"]
-        procs.append(subprocess.Popen([f"{H}/native/build/dkh", f"{H}/lua/agent.lua"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        procs.append(subprocess.Popen([os.environ.get("DKH_BIN", f"{H}/native/build/dkh"), f"{H}/lua/agent.lua"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    # (Matt, 2026-11-21: "how can I tell how far through the testing you are") progress on the website's panel every minute,
+    # replacing its own last line; the label is ANALYSIS_LABEL, if the tool sets one
+    label = os.environ.get("ANALYSIS_LABEL")
+    while any(p.poll() is None for p in procs):
+        time.sleep(60 if label else 5)
+        if label:
+            done_n = sum(1 for p in glob.glob(f"{tmp}/out_*.jsonl") for _ in open(p))
+            say_progress(f"{label}: {done_n:,} of {len(rows):,} replays done.")
     for p in procs:
         p.wait()
     try:
@@ -93,7 +121,7 @@ def main():
         env = dict(os.environ, DKH=H, MODE="scenario", SCEN=scen, START_ID=str(w), STEP=str(a.workers), LAST=str(len(rows) - 1), OUT=f"{tmp}/out_{w}.jsonl",
                    PARAMS=params, WORKER=str(w), LEVEL=str(a.level), START_PREFIX="s" if a.level == 1 else f"l{a.level}_", NO_INPUTS="1",
                    DKX_ROMS=os.path.expanduser("~/dkx-build/DK-x86-AI/dkx/roms"), DKH_STATES=f"{H}/native/starts")
-        procs.append(subprocess.Popen([f"{H}/native/build/dkh", f"{H}/lua/agent.lua"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        procs.append(subprocess.Popen([os.environ.get("DKH_BIN", f"{H}/native/build/dkh"), f"{H}/lua/agent.lua"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     for p in procs:
         p.wait()
     out = [json.loads(l) for p in glob.glob(f"{tmp}/out_*.jsonl") for l in open(p)]

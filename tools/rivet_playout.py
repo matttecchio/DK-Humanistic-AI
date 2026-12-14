@@ -4,6 +4,7 @@ from every EVERY frames over the last SPAN frames before it, each two-step seque
 right, still; each step 20 or 45 frames; a jump is pressed then held off while in the air), then he plays on himself. Prints, for
 each death, the moments and sequences that clear. Results: runs/BATCH/playout_ID.json"""
 import argparse, collections, itertools, json, os, shutil, sys
+os.environ.setdefault("FAST_FORCE", "600")   # (the fast replay: thinking only from 10 s before the takeover; checked the same player on 200 takeovers)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stats
 from scenario_test import run_rows, H

@@ -6,6 +6,7 @@ right / straight; skip / take the middle hammer), then he plays on as usual. Tri
 random number (0x6018, which no player sees) to something new (DICE), so a choice that clears in every trial is a real answer, not
 luck. Results: runs/BATCH/rivet_review/results.json, one entry per (death, back, choice): cleared trials."""
 import argparse, collections, json, os, random, shutil, sys
+os.environ.setdefault("FAST_FORCE", "600")   # (the fast replay: thinking only from 10 s before the takeover; checked the same player on 200 takeovers)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stats
 from scenario_test import run_rows, H

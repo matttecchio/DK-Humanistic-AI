@@ -5,6 +5,7 @@ replays 6 choices (his own play; left / right / still for 30 frames; up / down f
 the game's dice, later ones new dice he can't know). Records the board at each moment (Mario, each fireball with its heading, the
 rivets gone). runs/BATCH/learn/data.json: [{"id", "f", "take", "res": {choice: [outcomes]}}]."""
 import argparse, json, os, random, shutil, sys
+os.environ.setdefault("FAST_FORCE", "600")   # (the fast replay: thinking only from 10 s before the takeover; checked the same player on 200 takeovers)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stats
 from scenario_test import run_rows, H

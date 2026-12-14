@@ -19,9 +19,23 @@ It's game AI in the classic sense, not machine learning: every frame it looks (l
 | 3-1 | 95.49% | 94.98% | `pe30`, 2026-11-11; since then +0.7 on fresh 10,000-game checks |
 | 4-1 | 95.45% | 94.76% | `pe42`, 2026-11-12; since then +0.1–0.2 on fresh checks |
 | 5-1 | 98.69% | 97.21% | `pz40`, 2026-11-13 |
-| **1-2 (rivets)** | **~87.2%** (fireballs counted: rivet deaths are nearly all fireballs) | | `hp1` 8,722 / 10,000, 2026-11-21; 30,000-game headline before the last gains: `hd7` 84.81%. Handover: [RIVETS_HANDOFF.md](RIVETS_HANDOFF.md) |
+| **1-2 (rivets)** | **90.3%** (fireballs counted: rivet deaths are nearly all fireballs) | | `ex30b` 27,081 / 30,000 on fresh games 80000-109999 (the fast player; with the live rollout on, `hd30` 27,426 = 91.4% on the same games, but it makes tests 2.5x slower and is off since 11-30), 2026-11-25; the 10,000-game sets at 60000 / 70000 run 90.2-90.6%. Handover: [RIVETS_HANDOFF.md](RIVETS_HANDOFF.md) |
+| rivets at levels 2 / 3 / 4 / 5 | 86.5% / 76.5% / 72.6% / 64.6% | | the fast player: 3,000 games each at levels 2-4 (`b2n`-`b4n`), 10,000 fresh games at level 5 (`ru10f`, 2026-12-02; the review-10 retreat rule is on at level 5 but the fresh check showed it even), 2026-11-30; starts made from the level-1 ones by re-initialising the board at that level; untuned for them yet |
+| **level-5 rivets, the learned player** | **65.3%** alone on fresh boards (1,000 games, fireballs counted, no falls since the hole guard); **83.8%** with the live search (800 boards, 12-10; 86.5% on 200 with the hole guard, 12-13) | | `rl61` `ema_120` + `env.lua` v18b; a network trained by self-play at a 4-frame sight delay, a decision every 2 frames; the live search (`tools/rl/search_eval.py`) plays each candidate move out on copies of the game with new dice and switches when another clearly lives more often |
 
 **All-knowing mode** (`SEARCH=1`, a separate record, not human-limited): it only presses inputs a copy of the game has played out and survived. 100% on every barrel board, fireballs included. See FINDINGS.md, "The all-knowing mode".
+
+### The whole game, board by board (12-14)
+
+| Level | Boards and clear rates |
+|---|---|
+| 1 | 1-1 barrels 98.7, 1-2 rivets 90.3 |
+| 2 | 2-1 barrels 98.4, 2-2 elevators (not built), 2-3 rivets 86.5 (untuned) |
+| 3 | 3-1 barrels ~95.7, 3-2 pies (not built), 3-3 elevators (not built), 3-4 rivets 76.5 (untuned) |
+| 4 | 4-1 barrels ~94.9, 4-2 pies (not built), 4-3 barrels (untested, ~4-1), 4-4 elevators (not built), 4-5 rivets 72.6 (untuned) |
+| 5 | 5-1 barrels 97.2, 5-2 pies (not built), 5-3 / 5-5 barrels (untested, ~5-1), 5-4 elevators (not built), 5-6 rivets 65.3 alone / ~84-86 with search |
+
+Fireballs counted throughout. The pie and elevator boards have no player yet; a full game needs them.
 
 ## Running it
 
@@ -56,6 +70,19 @@ Rivet batches: `python3 tools/run_batch.py NAME --level 1 --board 4 --games 1000
 | `tools/oracle_why.py` | what his real planner made of each dice-proof answer, replaying the game exactly |
 | `tools/tight_set.py` | 1,500 tight ordinary moments, each played on with new dice: a sensitive test for changes |
 | `tools/pair_video.py` | a death, then the same game taken over by the all-knowing mode |
+| `tools/rl/ppo.py` | the learned rivet player: trains a network by self-play on dkh copies (`lua/env.lua`, `tools/rl/dkenv.py`); `--eval` for its clear rate |
+| `tools/rl/ceiling.py` | the yardstick for the learned player: the fast player's clear rate from the same harvested moments (`native/starts/m5h`), dice re-rolled |
+| `tools/rl/widen.py` | carries a trained learned-player network over to more input features (zero weights for the new ones) |
+| `tools/rl/collect.py` | imitation data: replays a batch's recorded games through `lua/env.lua`, saving what the learner would have seen and the fast player's press at every decision |
+| `tools/rl/filter_data.py` | one curriculum stage of that data: decision frames with at most N rivets left, optionally only from cleared games |
+| `tools/rl/clone.py` | behaviour cloning: fits the learned player's network to the fast player's presses; `ppo.py --resume` improves on it |
+| `tools/rl/reset_head.py` | re-initialises the learned player's policy head (keeps body and value head): the way out of a head that no longer explores |
+| `lua/env.lua` `HARVEST=subdir` | saves the states 1.5-5 s before the learner's own deaths as a moment set (`ppo.py --moments`); the training set follows the policy's weak spots |
+| `ppo.py` `ema.pt` | the averaged weights of a run, the checkpoint to judge and carry forward: single saves swing 15-25 points on the same test |
+| `tools/rl/search_eval.py` | the learned player with the live search: each decision, candidate moves (one press, or a press held 8 / 16 decisions) played out on copies with new dice; `--off` judges the network alone; `--harvest DIR` saves the states before each death; `--vidrec DIR` records the video RAM before each death |
+| `tools/rl/death_fix.py` | the computer's own review of the learned player's deaths: from states 1-10 s before each, 32 alternatives (each press held for 8-64 decisions) on new dice; the earliest moment where one lives clearly more often is where the game was lost, and that is the fix |
+| `tools/rl/fix_data.py` | turns those fixes into training decisions (state, press) for `ppo.py --expert/--bc` |
+| `tools/rl/vid_render.py`, `tools/rl/review_video.py` | draw the board from saved video RAM with the arcade's graphics and MAME's palette (dkh has no screen); a grouped reel of deaths. `VIDREC_ALL=1 VIDREC_N=7200` records whole boards |
 | `tools/danger_study.py` | a danger table learned from his own games |
 | `tools/rivet_review.py` | rivets: the computer's own review of deaths: from 2 and 4 s before each, 11 choices, with new dice |
 | `tools/rivet_review_states.py` | rivets: the board (fireballs and their headings) at the review's moments that have a real answer |

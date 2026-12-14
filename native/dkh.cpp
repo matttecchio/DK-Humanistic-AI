@@ -17,6 +17,8 @@ extern "C" {
 #include "lualib.h"
 }
 
+#include <vector>
+#include <string>
 static lua_State *L;
 void plan_register(lua_State *L);   // plan.cpp
 void rivsim_register(lua_State *L);   // rivsim.cpp
@@ -44,8 +46,12 @@ static bool save_state(const std::string &path) {
 // States are kept in memory once read: a game start is a copy, not a file read.
 #include <map>
 static std::map<std::string, Machine *> cache;
+// (2026-12-08) except names containing $DKH_NO_CACHE (the search's ring of states, tools/rl/search_eval.py): those are
+// rewritten while the copy runs, so they are read from the file every time.
 static bool load_state(const std::string &path) {
+	static const char *nocache = getenv("DKH_NO_CACHE");
 	auto it = cache.find(path);
+	if (it != cache.end() && nocache && *nocache && path.find(nocache) != std::string::npos) { delete it->second; cache.erase(it); it = cache.end(); }
 	if (it == cache.end()) {
 		int fd = open(path.c_str(), O_RDONLY);
 		if (fd < 0) return false;
@@ -61,8 +67,71 @@ static bool load_state(const std::string &path) {
 	return true;
 }
 
+// peek_live(ncands, n, seed, horizon) (2026-11-26, the live rollout: Matt, "choose perfectly in real time" with his own player as
+// the policy): ncands x n copies of the machine; each copy's random bytes re-rolled, then Lua ROLL_BEGIN(cand, die) (the player's
+// state copied, a forced first move set for the alternatives), then every frame Lua ROLL_STEP() (his player plays the frame on the
+// copy; its press is latched as in a real game) for horizon frames or until he dies / the board clears; ROLL_END() restores him.
+// peek_live_result(): per copy {frames alive, why it stopped (0 playing, 1 died, 2 cleared, 3 Lua error), Mario x, y}.
+static int live_req = 0, live_n = 0, live_h = 0; static u32 live_seed = 0; static std::vector<int> live_out; static bool live_ready = false;
+static int live_stop = 0, live_alive = 0; static u8 live_lives = 0;
+static int mac_peek_live(lua_State *l) { live_req = int(luaL_checkinteger(l, 2)); live_n = int(luaL_checkinteger(l, 3)); live_seed = u32(luaL_checkinteger(l, 4)); live_h = int(luaL_checkinteger(l, 5)); live_ready = false; return 0; }
+static int mac_peek_live_result(lua_State *l) {
+	if (!live_ready) { lua_pushnil(l); return 1; }
+	lua_createtable(l, int(live_out.size() / 4), 0);
+	for (size_t i = 0; i < live_out.size() / 4; i++) {
+		lua_createtable(l, 4, 0);
+		for (int j = 0; j < 4; j++) { lua_pushinteger(l, live_out[i * 4 + j]); lua_rawseti(l, -2, j + 1); }
+		lua_rawseti(l, -2, lua_Integer(i + 1));
+	}
+	live_ready = false;
+	return 1;
+}
+static bool lua_call0(const char *fn, int a1 = -1, int a2 = -1) {
+	lua_getglobal(L, fn); int n = 0;
+	if (a1 >= 0) { lua_pushinteger(L, a1); n++; } if (a2 >= 0) { lua_pushinteger(L, a2); n++; }
+	if (lua_pcall(L, n, 0, 0) != LUA_OK) { fprintf(stderr, "dkh: %s: %s\n", fn, lua_tostring(L, -1)); lua_pop(L, 1); return false; }
+	return true;
+}
+static void live_rec() {
+	if (live_stop) return;
+	u8 mode = dk_rd(0x600A);
+	if (mode == 0x16) { live_stop = 2; return; }
+	if (mode != 0x0C || dk_rd(0x6200) == 0 || dk_rd(0x639D) != 0 || dk_rd(0x6228) < live_lives) { live_stop = 1; return; }
+	live_alive++;
+	if (!lua_call0("ROLL_STEP")) { live_stop = 3; return; }
+	M.in0 = cur_in0; M.in2 = cur_in2;
+}
+static void run_live() {
+	static Machine bak; bak = M;
+	void (*h)() = dk_frame_hook; dk_frame_hook = live_rec;
+	u8 keep0 = cur_in0, keep2 = cur_in2;
+	live_out.clear();
+	u8 lives = dk_rd(0x6228);
+	// (2026-12-02: die d rolls the same for every candidate, so a difference between candidates is the choice, not the luck;
+	// before, every copy had its own dice: st1)
+	for (int c = 0; c < live_req; c++) for (int d = 0; d < live_n; d++) {
+		live_stop = 0; live_alive = 0; live_lives = lives;
+		u32 hh = live_seed + 0x9e3779b9u * u32(d + 1); hh ^= hh >> 15; hh *= 0x2c1b3c6du; hh ^= hh >> 12; M.ram[0x18] = u8(hh); M.ram[0x19] = u8(hh >> 8);
+		if (!lua_call0("ROLL_BEGIN", c + 1, d + 1)) live_stop = 3;
+		u64 target = M.frame_number + u64(live_h);
+		while (M.frame_number < target && !live_stop) dk_timeslice();
+		live_out.push_back(live_alive); live_out.push_back(live_stop); live_out.push_back(dk_rd(0x6203)); live_out.push_back(dk_rd(0x6205));
+		memcpy(&M, &bak, sizeof(M)); dk_fixup();
+	}
+	lua_call0("ROLL_END");
+	cur_in0 = keep0; cur_in2 = keep2; M.in0 = cur_in0; M.in2 = cur_in2;
+	dk_frame_hook = h; live_req = 0; live_ready = true;
+}
 // ---- the Lua side: manager.machine, its devices, ports and save states, and emu.register_frame_done
 static int sp_read(lua_State *l) { lua_pushinteger(l, dk_rd(u16(luaL_checkinteger(l, 2)))); return 1; }
+// (2026-12-13) read_range(addr, len): len bytes from addr as a string, and video_regs(): sprite bank, palette bank, flip; for
+// env.lua's VIDREC (the last seconds before a death drawn from video and sprite RAM by tools/rl/vid_render.py)
+static int sp_read_range(lua_State *l) {
+	long a = luaL_checkinteger(l, 2), n = luaL_checkinteger(l, 3); std::string b(size_t(n), '\0');
+	for (long i = 0; i < n; i++) b[size_t(i)] = char(dk_rd(u16(a + i)));
+	lua_pushlstring(l, b.data(), b.size()); return 1;
+}
+static int sp_video_regs(lua_State *l) { lua_pushinteger(l, M.sprite_bank); lua_pushinteger(l, M.palette_bank); lua_pushinteger(l, M.flip); return 3; }
 static int sp_write(lua_State *l) {
 	long a = luaL_checkinteger(l, 2); int v = int(luaL_checkinteger(l, 3)) & 0xff;
 	if (a < 0x6000 || a >= 0x6c00) return luaL_error(l, "dkh: write_u8 only covers work RAM, not %x", int(a));
@@ -104,8 +173,11 @@ static void peek_rec() {
 // 0 still playing, 1 died, 2 board cleared, Mario's x, y at the end}
 static std::vector<std::string> seq_req; static std::vector<int> seq_out; static bool seq_ready = false;
 static const std::string *seq_cur = nullptr; static size_t seq_i = 0; static int seq_stop = 0, seq_alive = 0; static u8 seq_lives = 0;
+// peek_seqs(strs, seed) (2026-11-26, the dice-blind rollout): with a seed, each copy's random bytes (0x6018/0x6019) are re-rolled
+// before it plays, differently per sequence, so the copies imagine futures on new dice instead of the game's real ones
+static u32 seq_seed = 0;
 static int mac_peek_seqs(lua_State *l) {
-	seq_req.clear(); seq_ready = false;
+	seq_req.clear(); seq_ready = false; seq_seed = u32(luaL_optinteger(l, 3, 0));
 	long n = long(luaL_len(l, 2));
 	for (long i = 1; i <= n; i++) { lua_rawgeti(l, 2, i); size_t len; const char *c = lua_tolstring(l, -1, &len); seq_req.emplace_back(c, len); lua_pop(l, 1); }
 	return 0;
@@ -137,8 +209,10 @@ static void run_seqs() {
 	u8 keep0 = cur_in0;
 	seq_out.clear();
 	u8 lives = dk_rd(0x6228);
+	u32 k = 0;
 	for (const std::string &sq : seq_req) {
 		seq_cur = &sq; seq_i = 0; seq_stop = 0; seq_alive = 0; seq_lives = lives;
+		if (seq_seed) { u32 h = (seq_seed + 0x9e3779b9u * ++k); h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; M.ram[0x18] = u8(h); M.ram[0x19] = u8(h >> 8); }
 		u8 v = sq.empty() ? 0 : u8(sq[0]); cur_in0 = v; M.in0 = v;
 		u64 target = M.frame_number + sq.size();
 		while (M.frame_number < target && !seq_stop) dk_timeslice();
@@ -377,6 +451,8 @@ static void build_api() {
 	lua_pushcfunction(L, mac_peek); lua_setfield(L, -2, "peek");
 	lua_pushcfunction(L, mac_peek_result); lua_setfield(L, -2, "peek_result");
 	lua_pushcfunction(L, mac_peek_seqs); lua_setfield(L, -2, "peek_seqs");
+	lua_pushcfunction(L, mac_peek_live); lua_setfield(L, -2, "peek_live");
+	lua_pushcfunction(L, mac_peek_live_result); lua_setfield(L, -2, "peek_live_result");
 	lua_pushcfunction(L, s_on); lua_setfield(L, -2, "search_on");
 	lua_pushcfunction(L, s_route); lua_setfield(L, -2, "search_route");
 	lua_pushcfunction(L, s_press); lua_setfield(L, -2, "search_press");
@@ -390,6 +466,8 @@ static void build_api() {
 	lua_pushcfunction(L, sp_read); lua_setfield(L, -2, "readv_u8");
 	lua_pushcfunction(L, sp_read); lua_setfield(L, -2, "read_u8");
 	lua_pushcfunction(L, sp_write); lua_setfield(L, -2, "write_u8");
+	lua_pushcfunction(L, sp_read_range); lua_setfield(L, -2, "read_range");
+	lua_pushcfunction(L, sp_video_regs); lua_setfield(L, -2, "video_regs");
 	lua_setfield(L, -2, "program");
 	lua_setfield(L, -2, "spaces");
 	lua_setfield(L, -2, ":maincpu");
@@ -429,6 +507,7 @@ int main(int argc, char **argv) {
 		dk_timeslice();
 		if (peek_req > 0) run_peek();
 		if (!seq_req.empty()) run_seqs();
+		if (live_req > 0) run_live();
 		if (search_on && search_hooked && !pend) { search_hooked = false; search_work(); }
 		if (rs_req && !pend) { rs_req = false; rsearch_core(); }
 		if (pend == 1) { rs_req = false; rs_ready = false; }   // (a new game: no search answer carried over)

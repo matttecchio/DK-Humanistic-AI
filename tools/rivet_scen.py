@@ -4,6 +4,7 @@
 its end, and from there he plays it himself under each setting, TRIALS times (trial 0 the game's own dice, later ones new dice he can't
 know, DICE). Prints the clears per setting. Settings: --cfg "name:k=v,k=v" (repeatable; "base:" for none)."""
 import argparse, json, os, shutil, sys
+os.environ.setdefault("FAST_FORCE", "600")   # (the fast replay: thinking only from 10 s before the takeover; checked the same player on 200 takeovers)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stats
 from scenario_test import run_rows, H

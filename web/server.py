@@ -188,7 +188,10 @@ class Handler(BaseHTTPRequestHandler):
             state["running"] = bool(proc and proc.poll() is None)
             return self.send(json.dumps(state).encode())
         if u.path == "/api/batches":
-            return self.send(json.dumps(batches()).encode())
+            # (Matt, 2026-11-23: the page felt slow: it polled every batch ever run, 1.4 MB every 4 s; the front page shows two)
+            b = batches()
+            if "all" not in q: b = b[:30]
+            return self.send(json.dumps(b).encode())
         if u.path == "/api/games":
             name = q.get("batch", [""])[0]
             if not NAME_OK.match(name) or not os.path.isdir(f"{stats.RUNS}/{name}"):

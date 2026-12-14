@@ -107,7 +107,7 @@ function drawStats(b){const pass=b.goal_rate_low>=b.goal_target;
 function drawGames(){const rows=games.filter(g=>filter==='all'||(filter==='clear')===(g.outcome==='clear')).slice(0,400);
   $('games').innerHTML='<tr><th>Game</th><th>Result</th><th>Score</th><th>Floor</th><th>Secs</th><th>Reason</th></tr>'+rows.map(g=>`<tr class="click${sel===g.id?' sel':''}" data-id="${g.id}"><td>${g.id}</td><td class="${g.outcome==='clear'?'good':'bad'}">${esc(g.outcome)}</td><td>${fmt(g.score)}</td><td>${g.floor}</td><td>${(g.frames/60).toFixed(0)}</td><td>${g.outcome==='clear'?'':esc(g.cause+' while '+g.doing)}</td></tr>`).join('')}
 async function loadBatch(){const name=$('batch').value,b=batches.find(x=>x.name===name);if(!b)return;drawStats(b);games=await (await fetch('/api/games?batch='+encodeURIComponent(name))).json();drawGames()}
-async function refresh(){batches=await (await fetch('/api/batches')).json();const cur=$('batch').value;
+async function refresh(){batches=await (await fetch('/api/batches?all=1')).json();const cur=$('batch').value;
   $('batch').innerHTML=batches.map(b=>`<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('');if(cur&&batches.some(b=>b.name===cur))$('batch').value=cur;
   $('all').innerHTML='<tr><th>Batch</th><th>Games</th><th>Clear</th><th>9,500+</th><th>Median</th><th>Note</th></tr>'+batches.map(b=>`<tr><td>${esc(b.name)}</td><td>${fmt(b.games)}</td><td>${p(b.clear_rate)}</td><td>${p(b.goal_rate)}</td><td>${fmt(b.score_median)}</td><td>${esc(b.note||'')}</td></tr>`).join('');await loadBatch()}
 $('batch').onchange=loadBatch;$('live').onclick=()=>open('/api/watch');

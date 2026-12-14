@@ -16,3 +16,4 @@ native/experiments/rom/
 # files MAME writes when it runs here
 cfg/
 snap/
+.venv/

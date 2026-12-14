@@ -31,7 +31,7 @@ def main():
     n = int(sys.argv[3]) if len(sys.argv) > 3 and not review else 10
     seed = int(sys.argv[4]) if len(sys.argv) > 4 and not review else 1
     stats.use_starts(batch)
-    deaths = [g for g in stats.load(batch, inputs=True) if g["outcome"] == "died"]
+    deaths = [g for g in stats.load(batch, inputs=True) if g["outcome"] == "died" or os.environ.get("ALL_GAMES")]   # (ALL_GAMES=1: any outcome, e.g. whole games for a review)
     before, after, captions = BEFORE, AFTER, {}
     if review:
         before, after = int(os.environ.get("REVIEW_BEFORE", 240)), 240   # (REVIEW_BEFORE: more lead-in when the mistake may be earlier)

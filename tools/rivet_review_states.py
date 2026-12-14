@@ -3,6 +3,7 @@
 every trial), replays each once to the takeover and records what the board looked like there (Mario, each fireball with its heading
 as he'd seen it, the rivets gone, the hammer). runs/BATCH/rivet_review/states.json: {"id back": {"take": ..., "answers": [...]}}"""
 import collections, json, os, shutil, sys
+os.environ.setdefault("FAST_FORCE", "600")   # (the fast replay: thinking only from 10 s before the takeover; checked the same player on 200 takeovers)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stats
 from scenario_test import run_rows, H
